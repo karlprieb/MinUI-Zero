@@ -56,6 +56,8 @@ sat unlaunchable with their cores already shipping (caught 2026-07-27). The rule
     only; not enabled on the MMP fbdev path until measured there.
   - *Governor brackets* (`MINARCH_FMIN/FMAX`) — per-SoC receipts, never copied across platforms.
     An unmeasured bracket is labelled unmeasured in the launch.sh.
+  - *PT Shader screen effect* (D76): tg5040 only (`HAS_PT_SHADER`). The MMP and h700 present paths have no GPU
+    stage to run a GLSL pass in. Off by default; cost unmeasured.
 - **Sync by comparison, not memory.** `workspace/all/` is shared automatically — a change there
   hits every platform (verify both; regressing the Brick is the worst outcome). Everything under
   `skeleton/SYSTEM/<platform>/` and the per-platform makefile blocks/`cores/` is duplicated and

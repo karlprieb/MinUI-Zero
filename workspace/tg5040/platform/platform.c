@@ -410,7 +410,7 @@ static void updateEffect(void) {
 	effect.type = effect.next_type;
 	effect.color = effect.next_color;
 	
-	if (effect.type==EFFECT_NONE) return; // disabled
+	if (effect.type==EFFECT_NONE || effect.type==EFFECT_PT) return; // disabled, or PT (a shader pass, no overlay)
 	if (effect.type==effect.live_type && effect.scale==live_scale && effect.color==live_color) return; // already loaded
 	
 	// The pattern is BUILT here, not decoded from res/line-N.png / grid-N.png. Each of those PNGs is an exact
@@ -654,6 +654,196 @@ void PLAT_menuPresented(void) {
 	if (fd >= 0) close(fd);
 }
 
+// --- MinUI Zero: PT SkyWalker541 shader (Screen Effect "PT Shader", EFFECT_PT) ---
+// One GL draw replaces the game frame's SDL_RenderCopy. SDL 2.30's GLES2 renderer caches the program, blend,
+// viewport, bound texture and attrib-array enables, so ptDraw saves and restores exactly those around its pass.
+// Entry points come through SDL_GL_GetProcAddress so the platform build needs no GLES link (like glFinish below).
+#define SDL_USE_BUILTIN_OPENGL_DEFINITIONS 1
+#include <SDL2/SDL_opengles2.h>
+#include "shader_params.h"
+
+#define PT_GL_FUNCS \
+	X(PFNGLCREATESHADERPROC, glCreateShader) \
+	X(PFNGLSHADERSOURCEPROC, glShaderSource) \
+	X(PFNGLCOMPILESHADERPROC, glCompileShader) \
+	X(PFNGLGETSHADERIVPROC, glGetShaderiv) \
+	X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog) \
+	X(PFNGLDELETESHADERPROC, glDeleteShader) \
+	X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
+	X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) \
+	X(PFNGLATTACHSHADERPROC, glAttachShader) \
+	X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
+	X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
+	X(PFNGLGETPROGRAMIVPROC, glGetProgramiv) \
+	X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog) \
+	X(PFNGLUSEPROGRAMPROC, glUseProgram) \
+	X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
+	X(PFNGLUNIFORM1IPROC, glUniform1i) \
+	X(PFNGLUNIFORM2FPROC, glUniform2f) \
+	X(PFNGLUNIFORMMATRIX4FVPROC, glUniformMatrix4fv) \
+	X(PFNGLGETINTEGERVPROC, glGetIntegerv) \
+	X(PFNGLISENABLEDPROC, glIsEnabled) \
+	X(PFNGLENABLEPROC, glEnable) \
+	X(PFNGLDISABLEPROC, glDisable) \
+	X(PFNGLVIEWPORTPROC, glViewport) \
+	X(PFNGLBINDBUFFERPROC, glBindBuffer) \
+	X(PFNGLGETVERTEXATTRIBIVPROC, glGetVertexAttribiv) \
+	X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray) \
+	X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray) \
+	X(PFNGLVERTEXATTRIBPOINTERPROC, glVertexAttribPointer) \
+	X(PFNGLGETTEXPARAMETERIVPROC, glGetTexParameteriv) \
+	X(PFNGLTEXPARAMETERIPROC, glTexParameteri) \
+	X(PFNGLDRAWARRAYSPROC, glDrawArrays)
+
+static struct {
+#define X(type, name) type name;
+	PT_GL_FUNCS
+#undef X
+	int state; // 0 = not built yet, 1 = ready, -1 = failed: PLAT_flip keeps the plain blit
+	int frame;
+	GLuint prog;
+	GLint u_mvp, u_out, u_tex, u_in, u_otex, u_oin, u_frame; // samplers stay at their link default, unit 0
+	ShaderParams params;
+} pt;
+
+static GLuint ptCompile(GLenum type, const char* defs, const char* src) {
+	GLuint s = pt.glCreateShader(type);
+	const char* parts[2] = {defs, src};
+	pt.glShaderSource(s, 2, parts, NULL);
+	pt.glCompileShader(s);
+	GLint ok = 0;
+	pt.glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+	if (ok) return s;
+	char log[512] = "";
+	pt.glGetShaderInfoLog(s, sizeof(log), NULL, log);
+	LOG_error("pt-shader: %s compile failed: %s\n", type==GL_VERTEX_SHADER ? "vertex" : "fragment", log);
+	pt.glDeleteShader(s);
+	return 0;
+}
+
+static int ptBuild(void) {
+	uint64_t t0 = getMicroseconds();
+#define X(type, name) if (!(pt.name = (type)SDL_GL_GetProcAddress(#name))) { LOG_error("pt-shader: %s not resolvable\n", #name); return 0; }
+	PT_GL_FUNCS
+#undef X
+	static char src[1 << 16]; // PT v2.1.0 is 31 KB
+	FILE* f = fopen(SYSTEM_PATH "/shaders/PT_SkyWalker541.glsl", "rb");
+	if (!f) { LOG_error("pt-shader: cannot open " SYSTEM_PATH "/shaders/PT_SkyWalker541.glsl\n"); return 0; }
+	size_t n = fread(src, 1, sizeof(src) - 1, f);
+	fclose(f);
+	if (n == sizeof(src) - 1) { LOG_error("pt-shader: shader file too large\n"); return 0; }
+	src[n] = 0;
+
+	SP_parsePragmas(&pt.params, src);
+	FILE* cf = fopen(USERDATA_PATH "/pt-shader.cfg", "r");
+	if (cf) { SP_applyFile(&pt.params, cf); fclose(cf); }
+	SP_applyEnv(&pt.params);
+	const char* tag = getenv("EMU_TAG");
+	char sys_cfg[256];
+	snprintf(sys_cfg, sizeof(sys_cfg), USERDATA_PATH "/pt-shader-%s.cfg", tag ? tag : "");
+	if (tag && (cf = fopen(sys_cfg, "r"))) { SP_applyFile(&pt.params, cf); fclose(cf); }
+	// The pragma lines carry quoted labels, and GLSL ES leaves unknown pragmas to the driver: comment them out.
+	for (char* p = src; (p = strstr(p, "#pragma parameter")); ) memcpy(p, "//", 2);
+	// Settings are compile-time constants (no PARAMETER_UNIFORM), so the compiler folds away what they switch off.
+	// Each launch compiles its own system's values, which is how per-system settings still work.
+	size_t bsz = n + 4096; // each rewritten line grows by at most ~10 bytes
+	char* baked = malloc(bsz);
+	int nb = baked ? SP_bake(&pt.params, src, baked, bsz) : -1;
+	if (nb < 0) { LOG_error("pt-shader: baking the settings failed\n"); free(baked); return 0; }
+
+	GLuint vs = ptCompile(GL_VERTEX_SHADER, "#define VERTEX\n", baked);
+	// SDL's GLES2 renderer has no RGB565 format, so vid.texture is backed by XRGB8888: B,G,R,X bytes under GL_RGBA
+	// (red/blue swap seen on the Brick, 2026-11-30). SDL's own shader swaps back; do the same and force alpha to 1.
+	// shortcut: assumes SDL 2.26/2.30's format pick, recheck if the firmware SDL ever gains native RGB565.
+	GLuint fs = vs ? ptCompile(GL_FRAGMENT_SHADER, "#define FRAGMENT\n"
+		"#define texture2D(s, c) vec4(texture2D(s, c).bgr, 1.0)\n", baked) : 0;
+	free(baked);
+	if (!fs) { if (vs) pt.glDeleteShader(vs); return 0; }
+	pt.prog = pt.glCreateProgram();
+	pt.glAttachShader(pt.prog, vs);
+	pt.glAttachShader(pt.prog, fs);
+	pt.glBindAttribLocation(pt.prog, 0, "VertexCoord");
+	pt.glBindAttribLocation(pt.prog, 1, "TexCoord");
+	pt.glLinkProgram(pt.prog);
+	pt.glDeleteShader(vs);
+	pt.glDeleteShader(fs);
+	GLint ok = 0;
+	pt.glGetProgramiv(pt.prog, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[512] = "";
+		pt.glGetProgramInfoLog(pt.prog, sizeof(log), NULL, log);
+		LOG_error("pt-shader: link failed: %s\n", log);
+		pt.glDeleteProgram(pt.prog);
+		return 0;
+	}
+	pt.u_mvp = pt.glGetUniformLocation(pt.prog, "MVPMatrix");
+	pt.u_out = pt.glGetUniformLocation(pt.prog, "OutputSize");
+	pt.u_tex = pt.glGetUniformLocation(pt.prog, "TextureSize");
+	pt.u_in = pt.glGetUniformLocation(pt.prog, "InputSize");
+	pt.u_otex = pt.glGetUniformLocation(pt.prog, "OrigTextureSize");
+	pt.u_oin = pt.glGetUniformLocation(pt.prog, "OrigInputSize");
+	pt.u_frame = pt.glGetUniformLocation(pt.prog, "FrameCount");
+	char line[1024];
+	int len = 0;
+	for (int i = 0; i < pt.params.count; i++) {
+		if (len < (int)sizeof(line)) len += snprintf(line + len, sizeof(line) - len, " %s=%g", pt.params.p[i].name + 3, pt.params.p[i].value);
+	}
+	LOG_info("pt-shader: built in %uus, %i params:%s\n", (unsigned)(getMicroseconds() - t0), pt.params.count, len ? line : "");
+	return 1;
+}
+
+static int ptDraw(SDL_Rect* src, SDL_Rect* dst) {
+	if (pt.state == 0) pt.state = ptBuild() ? 1 : -1;
+	if (pt.state < 0) return 0;
+
+	SDL_RenderFlush(vid.renderer);
+	GLint prog, buf, vp[4], en[3], min_f, mag_f;
+	GLboolean blend = pt.glIsEnabled(GL_BLEND);
+	pt.glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
+	pt.glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &buf);
+	pt.glGetIntegerv(GL_VIEWPORT, vp);
+	for (int i = 0; i < 3; i++) pt.glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &en[i]);
+	if (SDL_GL_BindTexture(vid.texture, NULL, NULL) < 0) return 0;
+	pt.glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_f);
+	pt.glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag_f);
+	pt.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	pt.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+
+	pt.glUseProgram(pt.prog);
+	static const GLfloat mvp[16] = { 2,0,0,0, 0,-2,0,0, 0,0,1,0, -1,1,0,1 }; // [0,1]^2 -> clip, y down
+	float tw = vid.width, th = vid.height;
+	pt.glUniformMatrix4fv(pt.u_mvp, 1, GL_FALSE, mvp);
+	pt.glUniform2f(pt.u_out, dst->w, dst->h);
+	pt.glUniform2f(pt.u_tex, tw, th);
+	pt.glUniform2f(pt.u_in, src->w, src->h);
+	pt.glUniform2f(pt.u_otex, tw, th);
+	pt.glUniform2f(pt.u_oin, src->w, src->h);
+	pt.glUniform1i(pt.u_frame, pt.frame++);
+
+	GLfloat u0 = src->x / tw, v0 = src->y / th, u1 = (src->x + src->w) / tw, v1 = (src->y + src->h) / th;
+	const GLfloat pos[8] = { 0,0, 1,0, 0,1, 1,1 };
+	const GLfloat tc[8] = { u0,v0, u1,v0, u0,v1, u1,v1 };
+	pt.glBindBuffer(GL_ARRAY_BUFFER, 0);
+	if (blend) pt.glDisable(GL_BLEND);
+	pt.glViewport(vp[0] + dst->x, vp[1] + vp[3] - dst->y - dst->h, dst->w, dst->h);
+	pt.glEnableVertexAttribArray(0);
+	pt.glEnableVertexAttribArray(1);
+	if (en[2]) pt.glDisableVertexAttribArray(2); // SDL's TEXCOORD; unused by our program
+	pt.glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
+	pt.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, tc);
+	pt.glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+	for (int i = 0; i < 3; i++) (en[i] ? pt.glEnableVertexAttribArray : pt.glDisableVertexAttribArray)(i);
+	pt.glBindBuffer(GL_ARRAY_BUFFER, buf);
+	pt.glViewport(vp[0], vp[1], vp[2], vp[3]);
+	if (blend) pt.glEnable(GL_BLEND);
+	pt.glUseProgram(prog);
+	pt.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_f);
+	pt.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_f);
+	SDL_GL_UnbindTexture(vid.texture);
+	return 1;
+}
+
 void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 	PLAT_uvReassert(); // voltage authority: out-persist the kernel (no-op unless armed)
 	
@@ -677,15 +867,20 @@ void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 	uint64_t ps_t0 = 0, ps_t1 = 0, ps_t2 = 0, ps_t3 = 0, ps_t4 = 0;
 	if (ps_on) ps_t0 = getMicroseconds();
 
-	SDL_UpdateTexture(vid.texture,NULL,vid.blit->src,vid.blit->src_p);
+	// PT finds its place in the picture as coord * TextureSize / InputSize, so the visible rect (Cropped moves it) must
+	// start at texel 0: upload just that rect to the origin.
+	int pt_on = effect.type==EFFECT_PT;
+	if (pt_on) SDL_UpdateTexture(vid.texture, &(SDL_Rect){0,0,vid.blit->src_w,vid.blit->src_h},
+		(char*)vid.blit->src + vid.blit->src_y*vid.blit->src_p + vid.blit->src_x*FIXED_BPP, vid.blit->src_p);
+	else SDL_UpdateTexture(vid.texture,NULL,vid.blit->src,vid.blit->src_p);
 	if (ps_on) ps_t1 = getMicroseconds();
 
 	SDL_Texture* target = vid.texture;
-	int x = vid.blit->src_x;
-	int y = vid.blit->src_y;
+	int x = pt_on ? 0 : vid.blit->src_x;
+	int y = pt_on ? 0 : vid.blit->src_y;
 	int w = vid.blit->src_w;
 	int h = vid.blit->src_h;
-	if (vid.sharpness==SHARPNESS_CRISP) {
+	if (vid.sharpness==SHARPNESS_CRISP && !pt_on) { // PT samples the source itself
 		SDL_SetRenderTarget(vid.renderer,vid.target);
 		SDL_RenderCopy(vid.renderer, vid.texture, NULL,NULL);
 		SDL_SetRenderTarget(vid.renderer,NULL);
@@ -730,10 +925,10 @@ void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 		dst_rect->h = h;
 	}
 	
-	SDL_RenderCopy(vid.renderer, target, src_rect, dst_rect);
+	if (!pt_on || !ptDraw(src_rect, dst_rect)) SDL_RenderCopy(vid.renderer, target, src_rect, dst_rect);
 
 	updateEffect();
-	if (vid.blit && effect.type!=EFFECT_NONE && vid.effect) {
+	if (vid.blit && effect.type!=EFFECT_NONE && effect.type!=EFFECT_PT && vid.effect) {
 		SDL_RenderCopy(vid.renderer, vid.effect, &(SDL_Rect){0,0,dst_rect->w,dst_rect->h}, dst_rect);
 	}
 	dbg.game = *dst_rect;

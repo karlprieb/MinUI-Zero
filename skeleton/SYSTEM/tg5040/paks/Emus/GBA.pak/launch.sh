@@ -13,6 +13,9 @@ cd "$HOME"
 # closed-loop governor clock bracket (kHz); see docs/thermal-governor-design.md
 export MINARCH_FMIN=600000
 export MINARCH_FMAX=1416000
+# PT Shader screen effect: the handheld LCD it models (1=GB, 2=GBC, 3=GBA SP). tg5040 only, the
+# MMP and h700 have no GPU stage to run it. Settings: .userdata/tg5040/pt-shader-GBA.cfg (wins), then pt-shader.cfg.
+export PT_GAME_SYSTEM="${PT_GAME_SYSTEM:-3}"
 # Present-skip default-on: byte-identical frames skip GLES upload/submit/swap so the CPU
 # idles sooner. Static/paused scenes win big (SP Metroid 44%-dup = -32% CPU), 0% dup =
 # break-even; qualified both devices/both cores, 0 underrun regression. Gate is presence-only

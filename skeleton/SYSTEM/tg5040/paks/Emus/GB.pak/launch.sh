@@ -20,6 +20,9 @@ cd "$HOME"
 # editing the pak; a normal launch sets neither, so users get the bracket.
 export MINARCH_FMIN="${MINARCH_FMIN:-600000}"
 export MINARCH_FMAX="${MINARCH_FMAX:-1008000}"
+# PT Shader screen effect: the handheld LCD it models (1=GB, 2=GBC, 3=GBA SP). tg5040 only, the
+# MMP and h700 have no GPU stage to run it. Settings: .userdata/tg5040/pt-shader-GB.cfg (wins), then pt-shader.cfg.
+export PT_GAME_SYSTEM="${PT_GAME_SYSTEM:-1}"
 # NOTE: MINARCH_SND_RING_MS=100 was measured a NET LOSS here (Bionic 4-cell, both
 # devices: skip-on underruns 0-1 at the default ring vs 75-87 at 100ms) — the
 # override mechanism remains for future per-system receipts; the default stays.

@@ -66,6 +66,9 @@ test-scaler-effects:
 	sh ./workspace/all/common/run-scaler-effect-tests.sh
 test-scaler-effects-asan:
 	sh ./workspace/all/common/run-scaler-effect-tests.sh asan
+.PHONY: test-shader-params
+test-shader-params:
+	sh ./workspace/tg5040/platform/run-shader-params-tests.sh
 test-shellquote:
 	sh ./workspace/all/common/run-shellquote-tests.sh
 # All three install-safety harnesses, not just the Miyoo one. The tg5040 installer and BOTH outer

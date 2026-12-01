@@ -116,6 +116,9 @@ enum {
 	EFFECT_GRID,
 	EFFECT_GRID50, // half-opacity LCD grid
 	EFFECT_GRID25, // quarter-opacity LCD grid
+#ifdef HAS_PT_SHADER
+	EFFECT_PT, // PT SkyWalker541 shader pass (tg5040 GLES only)
+#endif
 	EFFECT_COUNT,
 };
 

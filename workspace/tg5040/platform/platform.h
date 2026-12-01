@@ -195,6 +195,10 @@ extern int is_brickpro;
 #define HAS_MENU_PRESENTED 1
 void PLAT_menuPresented(void);
 
+// Screen Effect "PT Shader" (EFFECT_PT): the PT SkyWalker541 GLSL pass at the final GLES blit. tg5040 only,
+// the MMP and h700 present paths have no GPU stage to run it in.
+#define HAS_PT_SHADER 1
+
 ///////////////////////////////
 
 #endif

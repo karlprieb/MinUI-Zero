@@ -1527,3 +1527,28 @@ minarch.c (servo, jitter guard, low-water trough, latency log).
 - **Chosen on the H by eye (Dan):** stock 2x, the Brick layout and the Brick Pro layout (25/16) each with hints on and off, after real-code renders of six scales (1.5x to 2x) at 640x480 on the macOS platform. Both Bricks looked right; the Brick layout won as the smaller change from today.
 - **Rejected:** shrinking PILL_SIZE alone (2026-08-13: 26 clipped, 24 looked worse) and shrinking only the font (2026-11-02: text 14 in 30-unit pills looked off); both break the text-to-pill ratio. Sharing the header slot with row 1, offered first, turned out to be what MinUI already does. A size setting: Menu Hints already gives the extra row, and a second size would double every screen to check on every device.
 Touches: h700 + miyoomini platform.h/.c (scale, rows, padding), boards.txt, res/assets@1.875x.png, minui.c (row_count, footer), Settings.pak x3, README.
+
+## D76: One opt-in shader on tg5040, the PT SkyWalker541 LCD pass (2026-11-30)
+- **Decision:** Screen Effect gets an eighth value on tg5040, "PT Shader" (EFFECT_PT). It runs the PT SkyWalker541
+  GLSL shader (v2.1.0, MIT, vendored in `skeleton/SYSTEM/tg5040/shaders/`) as one pass from the source texture to the
+  screen rect, in place of the game frame's SDL_RenderCopy. Off by default. The shader carries its own Grid and LCD
+  Dot modes, so with it selected the overlay Grid is not drawn.
+- **How:** no new renderer. `ptDraw` (tg5040 platform.c) flushes SDL, saves the GL state SDL 2.30's GLES2 renderer
+  caches (program, blend, viewport, bound texture, attrib-array enables), draws, and restores it. GL entry points come
+  through SDL_GL_GetProcAddress. A compile or link failure logs once and falls back to the plain blit. SDL's GLES2
+  renderer backs the RGB565 texture with XRGB8888, so the fragment prefix swizzles texture2D to .bgr with alpha 1
+  (red/blue swap seen on the Brick). Compiling takes 110-150 ms on the Brick with baked constants (280-400 ms with uniforms), once per process. With PT
+  saved it runs on the first frame, before audio starts; picking PT from the menu or the hotkey mid-game costs a
+  one-time hitch of that length on the next frame. Glare drift (off by default) advances only on presented frames, so
+  ZERO_DUP_SKIP pauses it on static screens. Cropped scaling uploads the visible rect at texel 0, because the shader
+  places its bezel shadow and glare from coord * TextureSize / InputSize.
+- **Parameters:** the shader's `#pragma parameter` defaults, then `.userdata/tg5040/pt-shader.cfg` (`NAME = value`),
+  then env vars of the same name (the GB/GBC/GBA/MGBA paks export `PT_GAME_SYSTEM` 1/2/3/3), then a per-system
+  `.userdata/tg5040/pt-shader-<TAG>.cfg` (minarch exports EMU_TAG). Read once per launch. The resolved values are baked
+  into the shader as compile-time constants (fallback #defines rewritten, no PARAMETER_UNIFORM) so the compiler folds
+  away switched-off features; each launch compiles its own system's values. GPU gain vs uniforms: not measured.
+- **Earned divergence:** the MMP and h700 have no GPU stage in their present path, so they keep 7 effect values
+  (HAS_PT_SHADER is defined only in tg5040 platform.h).
+- **Open:** cost not measured. Before any default-on change: ZERO_PRESENT_STATS (+ ZERO_PRESENT_FINISH) on vs off on
+  GB/GBC (600-1008 MHz bracket, D61 burst sensitivity) and GBA, then a drain A/B on the Brick.
+Touches: api.h (EFFECT_PT), minarch.c (label/desc), tg5040 platform.h/.c, shader_params.h + test, 4 tg5040 paks.

@@ -1185,6 +1185,9 @@ static char* effect_labels[] = {
 	"Grid",
 	"Grid 50%",
 	"Grid 25%",
+#ifdef HAS_PT_SHADER
+	"PT Shader",
+#endif
 	NULL
 };
 static char* sharpness_labels[] = {
@@ -1430,10 +1433,14 @@ static struct Config {
 			[FE_OPT_EFFECT] = {
 				.key	= "minarch_screen_effect",
 				.name	= "Screen Effect",
+#ifdef HAS_PT_SHADER
+				.desc	= "Line simulates CRT scanlines. Grid an LCD grid.\nThe 50%% and 25%% variants are subtler.\nPT Shader: GB/GBC/GBA LCD look (GPU).",
+#else
 				.desc	= "Line simulates CRT scanlines. Grid an LCD grid.\nThe 50%% and 25%% variants are subtler.\nEffects usually look best at native scaling.",
+#endif
 				.default_value = 0,
 				.value = 0,
-				.count = EFFECT_COUNT, // 7 on every platform
+				.count = EFFECT_COUNT, // 7, plus PT Shader where HAS_PT_SHADER (tg5040)
 				.values = effect_labels,
 				.labels = effect_labels,
 			},
@@ -4534,6 +4541,7 @@ void Core_open(const char* core_path, const char* tag_name) {
 	
 	Core_getName((char*)core_path, (char*)core.name);
 	strcpy((char*)core.tag, tag_name);
+	setenv("EMU_TAG", tag_name, 0); // tg5040 PT shader reads pt-shader-<TAG>.cfg; harmless elsewhere
 	sprintf((char*)core.config_dir, USERDATA_PATH "/%s-%s", core.tag, core.name);
 	sprintf((char*)core.states_dir, SHARED_USERDATA_PATH "/%s-%s", core.tag, core.name);
 	sprintf((char*)core.saves_dir, SDCARD_PATH "/Saves/%s", core.tag);
