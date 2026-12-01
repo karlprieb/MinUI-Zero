@@ -174,6 +174,8 @@ gcc minui.c -o build/macos/minui -I. -I../common/ -I../../macos/platform/ \
 make tg5040                 # builds tg5040 in MinUI's docker toolchain; zip → ./releases/
 make tg5040-frontend        # dev loop, ~1 min: launcher/tools only, cached cores (never for a release)
 make miyoomini-frontend     # same loop for the Miyoo
+make tg5040-frontend TOOLCHAIN=arm64  # Apple Silicon: LoveRetro's native arm64 image, no qemu (dev only,
+                            # different sysroot; `make tg5040` refuses it). Our image segfaults cc1 under qemu.
 make shell PLATFORM=tg5040  # drop into the toolchain container
 ```
 **On-device iteration:** MinUI runs from SD + SSH, so no reflashing per change. ALWAYS deploy with

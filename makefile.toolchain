@@ -36,6 +36,24 @@ INIT_IF_NECESSARY=toolchains/$(TC_PLATFORM)-toolchain/.build
 IMAGE_miyoomini=miyoomini-toolchain-sdl2
 IMAGE=$(if $(IMAGE_$(PLATFORM)),$(IMAGE_$(PLATFORM)),$(TC_PLATFORM)-toolchain)
 
+# Dev builds on Apple Silicon: `make tg5040-frontend TOOLCHAIN=arm64` builds in LoveRetro's arm64-native toolchain
+# (the one nx-redux uses) instead of ours under qemu, which kept segfaulting cc1 in busybox (2026-11-30). It is a
+# different gcc build and sysroot (NextUI's, SDL 2.26 headers), so `build` (the release build) refuses it. The
+# derived image only adds bzip2, which busybox's mkconfigs needs. The base sets ARCH=aarch64, which leaks into
+# makefiles that never include makefile.env (syncsettings), so the guest commands unset it.
+ARM64_BASE=ghcr.io/loveretro/tg5040-toolchain@sha256:f131c6af64029a8723d0ce8d3c2682642f5f091b04714f6beedda9bec18477ab
+DOCKER_PLATFORM=--platform linux/amd64
+ifneq (,$(TOOLCHAIN))
+ifneq (arm64-tg5040,$(TOOLCHAIN)-$(TC_PLATFORM))
+$(error TOOLCHAIN=arm64 is the only option, and only for tg5040/h700)
+endif
+IMAGE=tg5040-toolchain-arm64
+DOCKER_PLATFORM=
+endif
+define REQUIRE_ARM64_IMAGE
+$(if $(TOOLCHAIN),@docker image inspect $(IMAGE) >/dev/null 2>&1 || printf 'FROM $(ARM64_BASE)\nRUN apt-get update && apt-get install -y bzip2 && rm -rf /var/lib/apt/lists/*\n' | docker build -t $(IMAGE) -)
+endef
+
 define REQUIRE_IMAGE
 @docker image inspect $(IMAGE) >/dev/null 2>&1 || { \
 	echo "ERROR: docker image '$(IMAGE)' not found."; \
@@ -47,8 +65,9 @@ endef
 .PHONY: $(PIN_IF_NECESSARY)
 
 all: $(INIT_IF_NECESSARY)
+	$(REQUIRE_ARM64_IMAGE)
 	$(REQUIRE_IMAGE)
-	docker run -it --rm --platform linux/amd64 -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash
+	docker run -it --rm $(DOCKER_PLATFORM) -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash
 
 $(INIT_IF_NECESSARY): $(PIN_IF_NECESSARY)
 	if [ $(TC_PLATFORM) = tg5040 ]; then sh tools/fetch-tg5040-toolchain.sh toolchains/tg5040-toolchain/support; fi
@@ -70,10 +89,12 @@ clean:
 	cd toolchains/$(TC_PLATFORM)-toolchain && make clean
 
 build: $(INIT_IF_NECESSARY)
+	$(if $(TOOLCHAIN),$(error TOOLCHAIN=arm64 is for dev builds (make $(PLATFORM)-frontend); releases use the pinned image))
 	$(REQUIRE_IMAGE)
-	docker run --rm --platform linux/amd64 -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash -c '. ~/.bashrc && cd /root/workspace && make PLATFORM=$(PLATFORM)'
+	docker run --rm $(DOCKER_PLATFORM) -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash -c '. ~/.bashrc && cd /root/workspace && make PLATFORM=$(PLATFORM)'
 
 # Dev loop: frontend + tools only, reusing the cached cores (see `frontend` in workspace/makefile).
 build-frontend: $(INIT_IF_NECESSARY)
+	$(REQUIRE_ARM64_IMAGE)
 	$(REQUIRE_IMAGE)
-	docker run --rm --platform linux/amd64 -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash -c '. ~/.bashrc && cd /root/workspace && make frontend PLATFORM=$(PLATFORM)'
+	docker run --rm $(DOCKER_PLATFORM) -v $(HOST_WORKSPACE):$(GUEST_WORKSPACE) $(IMAGE) /bin/bash -c '. ~/.bashrc && unset ARCH && cd /root/workspace && make frontend PLATFORM=$(PLATFORM)'
